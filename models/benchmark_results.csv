@@ -1,0 +1,6 @@
+Algorithm,Accuracy (%),Avg Visited Nodes,Avg Path Cost,Time (ms)
+BFS,89.44,16.48,8.0,196.33
+DFS,89.44,6.0,8.0,190.39
+UCS,89.44,8.27,8.0,193.55
+Greedy,89.44,6.0,8.0,189.12
+A*,89.44,6.0,8.0,188.14

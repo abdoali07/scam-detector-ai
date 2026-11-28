@@ -1,13 +1,19 @@
+import os
 import heapq
 from collections import deque
+import joblib
 from preprocessor import extract_features
+
+ML_MODEL = None
+if os.path.exists("models/scam_ml_model.joblib"):
+    ML_MODEL = joblib.load("models/scam_ml_model.joblib")
 
 class Node:
     def __init__(self, step, risk_score, cost, path, parent=None):
-        self.step = step              # خطوة الفحص الحالية (من 0 لـ 4)
-        self.risk_score = risk_score  # مجموع نقط الخطر اللي اتجمعت
-        self.cost = cost              # التكلفة g(n)
-        self.path = path              # خطوات القرار اللي الـ Agent خدها
+        self.step = step
+        self.risk_score = min(100, max(0, risk_score))
+        self.cost = cost
+        self.path = path
         self.parent = parent
 
     def __lt__(self, other):
@@ -16,133 +22,128 @@ class Node:
 class ScamSearchProblem:
     def __init__(self, features):
         self.features = features
+
+        ml_prob = 0.0
+        if ML_MODEL is not None:
+            vec, clf = ML_MODEL
+            ml_prob = float(clf.predict_proba(vec.transform([features["clean_text"]]))[0][1])
+
+        ml_points = int(round(ml_prob * 45))
+
         self.checks = [
-            ("فحص الروابط", 35 if features["has_url"] else 0, 2),
-            ("فحص الروابط المختصرة", 25 if features["is_short_url"] else 0, 1),
-            ("فحص أرقام الموبايل", 20 if features["has_phone"] else 0, 2),
-            ("فحص كلمات النصب", features["keyword_score"], 3),
+            ("تحليل الذكاء الاصطناعي (NLP)", ml_points, 2),
+            ("فحص الروابط", 25 if features["has_url"] else 0, 1),
+            ("فحص طلب الأكواد والبيانات", 25 if features["asks_secret"] else 0, 2),
+            ("فحص الإغراء المالي والتهديد", 20 if features["financial_lure"] else 0, 2),
+            ("فحص أرقام التحويل والتواصل", 15 if features["has_phone"] else 0, 1),
         ]
 
     def is_goal(self, node):
-        if self.features["is_official_bank"] and node.step == len(self.checks):
-            return True
-        return node.risk_score >= 60 or node.step == len(self.checks)
+        # الوصول لنهاية الفحوصات لحساب النسبة الكاملة من 100%
+        return node.step == len(self.checks)
 
     def get_successors(self, node):
         if node.step >= len(self.checks):
             return []
-        
+
         check_name, added_risk, step_cost = self.checks[node.step]
         successors = []
 
-        # المسار 1: اعتماد نتيجة الفحص وإضافة نقط الخطر
+        # المسار الأساسي: اعتماد نتيجة الفحص
         new_risk = node.risk_score + added_risk
-        if self.features["is_official_bank"]:
-            new_risk = max(0, new_risk - 30)
-            
+        if self.features["is_legit_notice"] and node.step == len(self.checks) - 1:
+            new_risk = max(5, new_risk - 45)
+
         path1 = node.path + [f"{check_name} (+{added_risk})"]
         successors.append(Node(node.step + 1, new_risk, node.cost + step_cost, path1, node))
 
-        # المسار 2: تخطي الفحص ده
-        path2 = node.path + [f"تخطي {check_name} (+0)"]
-        successors.append(Node(node.step + 1, node.risk_score, node.cost + step_cost + 2, path2, node))
+        # مسار بديل بتكلفة أعلى (للمقارنة بين خوارزميات البحث)
+        if added_risk > 0:
+            path2 = node.path + [f"تجاهل {check_name}"]
+            successors.append(Node(node.step + 1, node.risk_score, node.cost + step_cost + 5, path2, node))
 
         return successors
 
     def heuristic(self, node):
-        remaining_risk = max(0, 60 - node.risk_score)
-        return remaining_risk / 10.0
-
-# --- الخوارزميات الخمسة ---
+        remaining_steps = len(self.checks) - node.step
+        return remaining_steps * 1.5
 
 def run_bfs(problem):
     start = Node(0, 0, 0, [])
     queue = deque([start])
-    visited_nodes = 0
-
+    visited = 0
+    best = start
     while queue:
-        current = queue.popleft()
-        visited_nodes += 1
-        if problem.is_goal(current):
-            return format_result("BFS", current, visited_nodes)
-        for child in problem.get_successors(current):
+        curr = queue.popleft()
+        visited += 1
+        if problem.is_goal(curr):
+            if curr.cost < best.cost or best.step < len(problem.checks):
+                best = curr
+            continue
+        for child in problem.get_successors(curr):
             queue.append(child)
-    return None
+    return format_result("BFS", best, visited)
 
 def run_dfs(problem):
     start = Node(0, 0, 0, [])
     stack = [start]
-    visited_nodes = 0
-
+    visited = 0
     while stack:
-        current = stack.pop()
-        visited_nodes += 1
-        if problem.is_goal(current):
-            return format_result("DFS", current, visited_nodes)
-        for child in reversed(problem.get_successors(current)):
+        curr = stack.pop()
+        visited += 1
+        if problem.is_goal(curr):
+            return format_result("DFS", curr, visited)
+        for child in reversed(problem.get_successors(curr)):
             stack.append(child)
     return None
 
 def run_ucs(problem):
     start = Node(0, 0, 0, [])
     pq = [(0, start)]
-    visited_nodes = 0
-
+    visited = 0
     while pq:
-        cost, current = heapq.heappop(pq)
-        visited_nodes += 1
-        if problem.is_goal(current):
-            return format_result("UCS", current, visited_nodes)
-        for child in problem.get_successors(current):
+        cost, curr = heapq.heappop(pq)
+        visited += 1
+        if problem.is_goal(curr):
+            return format_result("UCS", curr, visited)
+        for child in problem.get_successors(curr):
             heapq.heappush(pq, (child.cost, child))
     return None
 
 def run_greedy(problem):
     start = Node(0, 0, 0, [])
     pq = [(problem.heuristic(start), start)]
-    visited_nodes = 0
-
+    visited = 0
     while pq:
-        h, current = heapq.heappop(pq)
-        visited_nodes += 1
-        if problem.is_goal(current):
-            return format_result("Greedy", current, visited_nodes)
-        for child in problem.get_successors(current):
+        h, curr = heapq.heappop(pq)
+        visited += 1
+        if problem.is_goal(curr):
+            return format_result("Greedy", curr, visited)
+        for child in problem.get_successors(curr):
             heapq.heappush(pq, (problem.heuristic(child), child))
     return None
 
 def run_astar(problem):
     start = Node(0, 0, 0, [])
-    pq = [(0 + problem.heuristic(start), start)]
-    visited_nodes = 0
-
+    pq = [(problem.heuristic(start), start)]
+    visited = 0
     while pq:
-        f, current = heapq.heappop(pq)
-        visited_nodes += 1
-        if problem.is_goal(current):
-            return format_result("A*", current, visited_nodes)
-        for child in problem.get_successors(current):
-            f_score = child.cost + problem.heuristic(child)
-            heapq.heappush(pq, (f_score, child))
+        f, curr = heapq.heappop(pq)
+        visited += 1
+        if problem.is_goal(curr):
+            return format_result("A*", curr, visited)
+        for child in problem.get_successors(curr):
+            heapq.heappush(pq, (child.cost + problem.heuristic(child), child))
     return None
 
 def format_result(algo_name, node, visited):
-    is_scam = node.risk_score >= 60
+    is_scam = node.risk_score >= 50
     return {
         "algorithm": algo_name,
         "verdict": "نصب (SCAM) 🚨" if is_scam else "آمنة (SAFE) ✅",
+        "is_scam": is_scam,
         "risk_score": node.risk_score,
         "cost": node.cost,
         "visited_nodes": visited,
         "steps": node.path
     }
-
-# تجربة سريعة لكل الخوارزميات على رسالة واحدة
-if __name__ == "__main__":
-    msg = "مبرووووك كسبت ايفون 15 اضغط هنا http://bit.ly/win او كلم 01012345678"
-    features = extract_features(msg)
-    problem = ScamSearchProblem(features)
-
-    for algo in [run_bfs, run_dfs, run_ucs, run_greedy, run_astar]:
-        res = algo(problem)
-        print(f"{res['algorithm']:6} | النتيجة: {res['verdict']} | الخطر: {res['risk_score']} | Nodes اتفحصت: {res['visited_nodes']}")
