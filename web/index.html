@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Scam Detector</title>
+<style>
+body{margin:0;font-family:Segoe UI,Arial,sans-serif;background:#0f172a;color:#e2e8f0}
+main{max-width:720px;margin:auto;padding:32px 16px}
+h1{text-align:center;margin:0}.sub{text-align:center;color:#94a3b8}
+.card{background:#1e293b;border-radius:16px;padding:20px;margin-top:18px}
+textarea{box-sizing:border-box;width:100%;height:120px;background:#0f172a;color:#fff;border:1px solid #334155;border-radius:10px;padding:12px;font-size:16px}
+button{margin-top:12px;width:100%;padding:13px;border:0;border-radius:10px;background:#0d9488;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
+.scam{background:#7f1d1d}.safe{background:#14532d}
+.bar{background:#ffffff33;border-radius:99px;height:10px;overflow:hidden}.bar div{height:100%;background:#fff}
+table{width:100%;border-collapse:collapse}td{padding:8px;border-top:1px solid #334155}
+.journey{margin:10px 0}.chip{display:inline-block;margin:4px;padding:8px 14px;border-radius:99px;background:#0f172a;border:2px solid #94a3b8;animation:pop .4s both}
+.chip.goal{border-color:#facc15;color:#facc15}.best{background:#ffffff1a;border-radius:12px;padding:8px}
+@keyframes pop{from{opacity:0;transform:scale(.5)}}
+</style>
+</head>
+<body>
+<main>
+  <h1>🛡️ AI Scam Detector</h1>
+  <p class="sub">Check messages in Arabic, Franco or English</p>
+  <div class="card">
+    <textarea id="msg" dir="auto" placeholder="Paste a message here..."></textarea>
+    <button id="btn">Analyze message</button>
+  </div>
+  <div class="card" id="result" hidden>
+    <h2 id="verdict"></h2>
+    <p id="risk"></p>
+    <div class="bar"><div id="fill"></div></div>
+    <ul id="reasons"></ul>
+    <h3>Agent journey: initial state → goal</h3>
+    <div id="journey"></div>
+    <h3>Search algorithms</h3>
+    <table id="algos"></table>
+  </div>
+  <div class="card"><h3>Recent checks</h3><table id="history"></table></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+
+async function loadHistory() {
+  const rows = await (await fetch('/api/history')).json();
+  $('history').replaceChildren(...rows.map(r => {
+    const tr = document.createElement('tr');
+    for (const value of [r.message.slice(0, 60), r.is_scam ? '🚨 Scam' : '✅ Safe', r.risk + '%']) {
+      const td = tr.insertCell();
+      td.textContent = value;
+      td.dir = 'auto';
+    }
+    return tr;
+  }));
+}
+
+$('btn').onclick = async () => {
+  try {
+    const res = await fetch('/api/check', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({message: $('msg').value})
+    });
+    const data = await res.json();
+    if (!res.ok) return alert(data.error);
+    $('result').hidden = false;
+    $('result').className = 'card ' + (data.is_scam ? 'scam' : 'safe');
+    $('verdict').textContent = data.is_scam ? '🚨 Likely a scam' : '✅ Looks safe';
+    $('risk').textContent = 'Risk score: ' + data.risk + '%';
+    $('fill').style.width = data.risk + '%';
+    $('reasons').replaceChildren(...data.reasons.map(text => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      return li;
+    }));
+    const rows = [['Algorithm', 'Path cost', 'Visited nodes', 'Path'],
+      ...data.algorithms.map(a => [a.name, a.cost, a.nodes, a.path])];
+    $('algos').replaceChildren(...rows.map(row => {
+      const tr = document.createElement('tr');
+      row.forEach(value => tr.insertCell().textContent = value);
+      return tr;
+    }));
+    const cheapest = Math.min(...data.algorithms.map(a => a.cost));
+    $('journey').replaceChildren(...data.algorithms.map(a => {
+      const line = document.createElement('div');
+      line.className = 'journey' + (a.cost === cheapest ? ' best' : '');
+      line.append(`${a.name} (cost ${a.cost}) `);
+      const stops = ['Start', ...(a.path ? a.path.split(' → ') : []), data.is_scam ? 'Goal: SCAM' : 'Goal: SAFE'];
+      stops.forEach((text, i) => {
+        const chip = document.createElement('span');
+        chip.className = 'chip' + (i === stops.length - 1 ? ' goal' : '');
+        chip.style.animationDelay = (i * 0.5) + 's';
+        chip.textContent = text;
+        line.append(chip);
+      });
+      return line;
+    }));
+    loadHistory();
+  } catch (e) {
+    alert('Could not reach the server. Is server.py running?');
+  }
+};
+loadHistory();
+</script>
+</body>
+</html>

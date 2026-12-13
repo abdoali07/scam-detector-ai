@@ -1,149 +1,125 @@
 import os
 import heapq
 from collections import deque
+from itertools import combinations
 import joblib
-from preprocessor import extract_features
 
 ML_MODEL = None
 if os.path.exists("models/scam_ml_model.joblib"):
     ML_MODEL = joblib.load("models/scam_ml_model.joblib")
 
-class Node:
-    def __init__(self, step, risk_score, cost, path, parent=None):
-        self.step = step
-        self.risk_score = min(100, max(0, risk_score))
-        self.cost = cost
-        self.path = path
-        self.parent = parent
+THRESHOLD = 50
 
-    def __lt__(self, other):
-        return self.cost < other.cost
+
+class Node:  # STATE = الفحوصات اللي اتعملت + درجة الخطورة
+    def __init__(self, done, risk, cost, path):
+        self.done, self.risk, self.cost, self.path = done, risk, cost, path
+
 
 class ScamSearchProblem:
     def __init__(self, features):
-        self.features = features
-
         ml_prob = 0.0
         if ML_MODEL is not None:
             vec, clf = ML_MODEL
             ml_prob = float(clf.predict_proba(vec.transform([features["clean_text"]]))[0][1])
-
-        ml_points = int(round(ml_prob * 45))
-
+        # (اسم الفحص, النقاط الفعلية, أقصى نقاط, التكلفة)
         self.checks = [
-            ("تحليل الذكاء الاصطناعي (NLP)", ml_points, 2),
-            ("فحص الروابط", 25 if features["has_url"] else 0, 1),
-            ("فحص طلب الأكواد والبيانات", 25 if features["asks_secret"] else 0, 2),
-            ("فحص الإغراء المالي والتهديد", 20 if features["financial_lure"] else 0, 2),
-            ("فحص أرقام التحويل والتواصل", 15 if features["has_phone"] else 0, 1),
+            ("NLP model", int(round(ml_prob * 45)), 45, 3),
+            ("Link check", 25 if features["has_url"] else 0, 25, 1),
+            ("Secret data check", 35 if features["asks_secret"] else 0, 35, 2),
+            ("Lure/threat check", 30 if features["financial_lure"] else 0, 30, 2),
+            ("Phone check", 15 if features["has_phone"] else 0, 15, 1),
         ]
+        self.start_risk = -45 if features["is_legit_notice"] else 0
 
-    def is_goal(self, node):
-        # الوصول لنهاية الفحوصات لحساب النسبة الكاملة من 100%
-        return node.step == len(self.checks)
+    def initial_state(self):  # INITIAL STATE
+        return Node(frozenset(), self.start_risk, 0, [])
 
-    def get_successors(self, node):
-        if node.step >= len(self.checks):
-            return []
+    def remaining(self, node):
+        return [i for i in range(len(self.checks)) if i not in node.done]
 
-        check_name, added_risk, step_cost = self.checks[node.step]
-        successors = []
+    def actions(self, node):  # ACTIONS: نختار أي فحص لسه متعملش
+        return self.remaining(node)
 
-        # المسار الأساسي: اعتماد نتيجة الفحص
-        new_risk = node.risk_score + added_risk
-        if self.features["is_legit_notice"] and node.step == len(self.checks) - 1:
-            new_risk = max(5, new_risk - 45)
+    def result(self, node, i):  # TRANSITION MODEL + PATH COST
+        name, points, _, cost = self.checks[i]
+        return Node(node.done | {i}, node.risk + points, node.cost + cost,
+                    node.path + [f"{name} (+{points})"])
 
-        path1 = node.path + [f"{check_name} (+{added_risk})"]
-        successors.append(Node(node.step + 1, new_risk, node.cost + step_cost, path1, node))
-
-        # مسار بديل بتكلفة أعلى (للمقارنة بين خوارزميات البحث)
-        if added_risk > 0:
-            path2 = node.path + [f"تجاهل {check_name}"]
-            successors.append(Node(node.step + 1, node.risk_score, node.cost + step_cost + 5, path2, node))
-
-        return successors
+    def is_goal(self, node):  # GOAL TEST: القرار بقى مؤكد
+        possible = sum(self.checks[i][2] for i in self.remaining(node))
+        return node.risk >= THRESHOLD or node.risk + possible < THRESHOLD
 
     def heuristic(self, node):
-        remaining_steps = len(self.checks) - node.step
-        return remaining_steps * 1.5
+        """أقل تكلفة ممكن توصلنا لقرار (عمرها ما تبالغ = admissible)"""
+        if self.is_goal(node):
+            return 0
+        left = self.remaining(node)
+        need_scam = THRESHOLD - node.risk
+        need_safe = node.risk + sum(self.checks[i][2] for i in left) - THRESHOLD + 1
+        need = min(need_scam, need_safe)
+        return min(sum(self.checks[i][3] for i in group)
+                   for size in range(1, len(left) + 1)
+                   for group in combinations(left, size)
+                   if sum(self.checks[i][2] for i in group) >= need)
 
-def run_bfs(problem):
-    start = Node(0, 0, 0, [])
-    queue = deque([start])
-    visited = 0
-    best = start
-    while queue:
-        curr = queue.popleft()
-        visited += 1
-        if problem.is_goal(curr):
-            if curr.cost < best.cost or best.step < len(problem.checks):
-                best = curr
+
+def search(problem, name, priority=None, lifo=False):
+    start = problem.initial_state()
+    frontier = deque([start]) if priority is None else [(priority(start), 0, start)]
+    explored, visited, counter = set(), 0, 0
+    while frontier:
+        if priority is None:
+            node = frontier.pop() if lifo else frontier.popleft()
+        else:
+            node = heapq.heappop(frontier)[2]
+        if node.done in explored:
             continue
-        for child in problem.get_successors(curr):
-            queue.append(child)
-    return format_result("BFS", best, visited)
-
-def run_dfs(problem):
-    start = Node(0, 0, 0, [])
-    stack = [start]
-    visited = 0
-    while stack:
-        curr = stack.pop()
+        explored.add(node.done)
         visited += 1
-        if problem.is_goal(curr):
-            return format_result("DFS", curr, visited)
-        for child in reversed(problem.get_successors(curr)):
-            stack.append(child)
-    return None
+        if problem.is_goal(node):
+            return format_result(name, problem, node, visited)
+        actions = problem.actions(node)
+        for action in (reversed(actions) if lifo else actions):
+            child = problem.result(node, action)
+            if priority is None:
+                frontier.append(child)
+            else:
+                counter += 1
+                heapq.heappush(frontier, (priority(child), counter, child))
 
-def run_ucs(problem):
-    start = Node(0, 0, 0, [])
-    pq = [(0, start)]
-    visited = 0
-    while pq:
-        cost, curr = heapq.heappop(pq)
-        visited += 1
-        if problem.is_goal(curr):
-            return format_result("UCS", curr, visited)
-        for child in problem.get_successors(curr):
-            heapq.heappush(pq, (child.cost, child))
-    return None
 
-def run_greedy(problem):
-    start = Node(0, 0, 0, [])
-    pq = [(problem.heuristic(start), start)]
-    visited = 0
-    while pq:
-        h, curr = heapq.heappop(pq)
-        visited += 1
-        if problem.is_goal(curr):
-            return format_result("Greedy", curr, visited)
-        for child in problem.get_successors(curr):
-            heapq.heappush(pq, (problem.heuristic(child), child))
-    return None
+def run_bfs(p):
+    return search(p, "BFS")
 
-def run_astar(problem):
-    start = Node(0, 0, 0, [])
-    pq = [(problem.heuristic(start), start)]
-    visited = 0
-    while pq:
-        f, curr = heapq.heappop(pq)
-        visited += 1
-        if problem.is_goal(curr):
-            return format_result("A*", curr, visited)
-        for child in problem.get_successors(curr):
-            heapq.heappush(pq, (child.cost + problem.heuristic(child), child))
-    return None
 
-def format_result(algo_name, node, visited):
-    is_scam = node.risk_score >= 50
+def run_dfs(p):
+    return search(p, "DFS", lifo=True)
+
+
+def run_ucs(p):
+    return search(p, "UCS", lambda n: n.cost)
+
+
+def run_greedy(p):
+    return search(p, "Greedy", p.heuristic)
+
+
+def run_astar(p):
+    return search(p, "A*", lambda n: n.cost + p.heuristic(n))
+
+
+def format_result(name, problem, node, visited):
+    is_scam = node.risk >= THRESHOLD
+    # النسبة المعروضة من كل الأدلة، وعمرها ما توصل 100
+    full = max(5, problem.start_risk + sum(c[1] for c in problem.checks))
+    shown = full if full <= 50 else round(50 + (full - 50) * 0.47)
     return {
-        "algorithm": algo_name,
+        "algorithm": name,
         "verdict": "نصب (SCAM) 🚨" if is_scam else "آمنة (SAFE) ✅",
         "is_scam": is_scam,
-        "risk_score": node.risk_score,
+        "risk_score": shown,
         "cost": node.cost,
         "visited_nodes": visited,
-        "steps": node.path
+        "steps": node.path,
     }
